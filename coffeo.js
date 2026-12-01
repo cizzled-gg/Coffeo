@@ -1,7 +1,7 @@
-// Coffeo engine 1.0.0-alpha.5 (step 2c: import runs in a background worker) - patch P007
+// Coffeo engine 1.0.0-alpha.6 (step 2d: site readability limit for layers) - patch P008
 // Does: read ZIP/folder, validate (spec 0.1), store locally (OPFS), apply fonts + static page layers + Tier A UI,
 // site map from script attributes, host policy (visitor | locked). Not yet: worker import, video, audio, interactions, text effects.
-const VERSION = '1.0.0-alpha.5', PATCH = 'P007';
+const VERSION = '1.0.0-alpha.6', PATCH = 'P008';
 const MAX_VIDEOS = 1; // device tier 1 limit; the Governor will raise or lower this later
 const L = { zip: 100 << 20, total: 200 << 20, entry: 50 << 20, count: 300, json: 256 << 10 };
 const KNOWN = ['page.background', 'page.foreground', 'ui.topbar', 'ui.ribbon', 'ui.bottombar', 'ui.panel', 'ui.chatbox', 'ui.card', 'ui.button', 'ui.input', 'text.heading', 'text.body', 'text.link', 'text.caption'];
@@ -204,11 +204,15 @@ export function parseMap(s) {
   for (const part of (s || '').split(';')) {
     const t = part.trim(), i = t.indexOf('=');
     if (i < 1) continue;
-    const id = t.slice(0, i).trim();
+    const id = t.slice(0, i).trim(), adj = {};
     let sel = t.slice(i + 1).trim();
     const b = sel.indexOf('{');
-    if (b >= 0) sel = sel.slice(0, b).trim(); // {adjust} is read later (needs host permission support)
-    if (isTarget(id) && sel) out.push({ id, sel });
+    if (b >= 0) {
+      const body = sel.slice(b + 1).replace(/}\s*$/, '');
+      sel = sel.slice(0, b).trim();
+      for (const kv of body.split(',')) { const m = /^\s*([a-z-]+)\s*:\s*([\d.]+)\s*-\s*([\d.]+)\s*$/.exec(kv); if (m) adj[m[1]] = [+m[2], +m[3]]; }
+    }
+    if (isTarget(id) && sel) out.push({ id, sel, adj });
   }
   return out;
 }
@@ -219,8 +223,10 @@ const emit = d => dispatchEvent(new CustomEvent('coffeo-report', { detail: d }))
 const usedTargets = p => [...new Set([...p.layers.map(l => l.target), ...p.ui.map(u => u.target), ...Object.keys(p.fonts.assign)])];
 
 function mark(map) {
-  const marks = new Map(), matched = new Set();
+  const marks = new Map(), matched = new Set(), limits = new Map();
+  const limit = (id, v) => { if (v >= 0 && v <= 1) limits.set(id, Math.min(limits.get(id) ?? 1, v)); };
   const add = (el, id) => {
+    limit(id, parseFloat(el.getAttribute('data-coffeo-max-opacity')));
     if (!marks.has(el)) {
       marks.set(el, { had: el.hasAttribute('data-coffeo'), orig: el.getAttribute('data-coffeo') });
       el.setAttribute('data-coffeo-on', '');
@@ -230,9 +236,9 @@ function mark(map) {
     if (!toks.includes(id)) el.setAttribute('data-coffeo', [...toks, id].join(' '));
     matched.add(id);
   };
-  for (const { id, sel } of map) { let l; try { l = document.querySelectorAll(sel); } catch { continue; } l.forEach(el => add(el, id)); }
+  for (const { id, sel, adj } of map) { if (adj && adj['layer-opacity']) limit(id, adj['layer-opacity'][1]); let l; try { l = document.querySelectorAll(sel); } catch { continue; } l.forEach(el => add(el, id)); }
   document.querySelectorAll('[data-coffeo]').forEach(el => (el.getAttribute('data-coffeo') || '').split(/\s+/).filter(isTarget).forEach(t => add(el, t)));
-  return { marks, matched };
+  return { marks, matched, limits };
 }
 
 export function remove() {
@@ -253,13 +259,15 @@ async function apply(plan, blobs, source, extra = []) {
   remove();
   const urls = new Map(), fonts = [], warnings = [...extra];
   const url = p => { if (!urls.has(p)) urls.set(p, URL.createObjectURL(blobs.get(p))); return urls.get(p); };
-  const { marks, matched } = mark(parseMap(cfg.targets));
+  const map = parseMap(cfg.targets), { marks, matched, limits } = mark(map);
+  const eff = l => { const c = limits.get(l.target); if (c == null || l.opacity <= c) return l.opacity; warnings.push('Layer ' + l.id + ' on ' + l.target + ' was limited from ' + l.opacity + ' to ' + c + ' by the site'); return c; };
+  for (const m of map) for (const k of Object.keys(m.adj || {})) if (k !== 'layer-opacity') warnings.push('Site setting ' + k + ' for ' + m.id + ' is not applied yet in this version');
   const css = ['[data-coffeo-on]{isolation:isolate}', '[data-coffeo-pos]{position:relative}'];
   const sel = t => `[data-coffeo~="${t}"]`;
   for (const l of plan.layers) {
     if (l.video) continue;
     const pos = l.fit === 'tile' ? '0 0/auto repeat' : `center/${l.fit === 'stretch' ? '100% 100%' : l.fit} no-repeat`;
-    css.push(`${sel(l.target)}${l.slot === 'behind' ? '::before' : '::after'}{content:"";position:absolute;inset:0;pointer-events:none;z-index:${l.slot === 'behind' ? -1 : l.z};opacity:${l.opacity};background:url("${url(l.src)}") ${pos}}`);
+    css.push(`${sel(l.target)}${l.slot === 'behind' ? '::before' : '::after'}{content:"";position:absolute;inset:0;pointer-events:none;z-index:${l.slot === 'behind' ? -1 : l.z};opacity:${eff(l)};background:url("${url(l.src)}") ${pos}}`);
   }
   for (const u of plan.ui) {
     const d = [u.set.opacity != null && `opacity:${u.set.opacity}`, u.set.borderRadius && `border-radius:${u.set.borderRadius}`].filter(Boolean).join(';');
@@ -286,7 +294,7 @@ async function apply(plan, blobs, source, extra = []) {
     const box = slotEl || document.createElement('div');
     if (!slotEl) {
       box.setAttribute('data-coffeo-layer', '');
-      box.style.cssText = `position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:${l.slot === 'behind' ? -1 : l.z};opacity:${l.opacity}`;
+      box.style.cssText = `position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:${l.slot === 'behind' ? -1 : l.z};opacity:${eff(l)}`;
       l.slot === 'behind' ? host.prepend(box) : host.append(box);
       dispose.push(() => box.remove());
     }
