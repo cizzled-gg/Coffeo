@@ -1,0 +1,12 @@
+# Coffeo patch log
+
+Every delivered patch has an id. The page top bar shows the page patch id and the engine patch id, so a screenshot tells which files are live. Sample ZIPs are content; they are listed only when they change.
+
+| Patch | Engine | What changed |
+|---|---|---|
+| P001 | 1.0.0-alpha.1 | Step 1: ZIP and folder import, validation (spec 0.1), local storage (OPFS), fonts, still image layers, two safe UI properties, text site map, visitor and locked policies |
+| P002 | 1.0.0-alpha.1 | Added the tile fit, clearer failure messages ("Nothing was changed"), second sample set (Sunset) |
+| P003 | 1.0.0-alpha.2 | Every import failure now shows a message; version in the top bar; cache-busting; guard when the engine does not load |
+| P004 | 1.0.0-alpha.3 | Video layers (pause off-screen or hidden tab, still frame under reduced motion, one video at a time), fonts in sample sets, Embers sample set |
+| P005 | 1.0.0-alpha.3 | Patch ids shown on the page and in the engine; this log. No behaviour change. |
+| P006 | 1.0.0-alpha.4 | Governor v0: watches frame times while a video plays; if more than a quarter of frames are slow for 4 seconds the video freezes on a still frame and retries later (30 s, doubling if it fails again). Optional on-screen readout with ?coffeo-debug. 'Copy performance report' button. |
