@@ -10,3 +10,4 @@ Every delivered patch has an id. The page top bar shows the page patch id and th
 | P004 | 1.0.0-alpha.3 | Video layers (pause off-screen or hidden tab, still frame under reduced motion, one video at a time), fonts in sample sets, Embers sample set |
 | P005 | 1.0.0-alpha.3 | Patch ids shown on the page and in the engine; this log. No behaviour change. |
 | P006 | 1.0.0-alpha.4 | Governor v0: watches frame times while a video plays; if more than a quarter of frames are slow for 4 seconds the video freezes on a still frame and retries later (30 s, doubling if it fails again). Optional on-screen readout with ?coffeo-debug. 'Copy performance report' button. |
+| P007 | 1.0.0-alpha.5 | Import (ZIP or folder reading, checking, saving) now runs in a background worker (coffeo-worker.js) so big sets cannot freeze the page; falls back to the main thread if workers are unavailable. The performance report shows importMode. |

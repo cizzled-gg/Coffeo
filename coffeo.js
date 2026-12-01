@@ -1,7 +1,7 @@
-// Coffeo engine 1.0.0-alpha.4 (step 2b: Governor v0 - frame watching, video falls back to a still frame) - patch P006
+// Coffeo engine 1.0.0-alpha.5 (step 2c: import runs in a background worker) - patch P007
 // Does: read ZIP/folder, validate (spec 0.1), store locally (OPFS), apply fonts + static page layers + Tier A UI,
 // site map from script attributes, host policy (visitor | locked). Not yet: worker import, video, audio, interactions, text effects.
-const VERSION = '1.0.0-alpha.4', PATCH = 'P006';
+const VERSION = '1.0.0-alpha.5', PATCH = 'P007';
 const MAX_VIDEOS = 1; // device tier 1 limit; the Governor will raise or lower this later
 const L = { zip: 100 << 20, total: 200 << 20, entry: 50 << 20, count: 300, json: 256 << 10 };
 const KNOWN = ['page.background', 'page.foreground', 'ui.topbar', 'ui.ribbon', 'ui.bottombar', 'ui.panel', 'ui.chatbox', 'ui.card', 'ui.button', 'ui.input', 'text.heading', 'text.body', 'text.link', 'text.caption'];
@@ -81,13 +81,13 @@ export async function readZip(blob) {
   return files;
 }
 
+export const toEntry = x => x.file ? x : { path: (x.webkitRelativePath || x.name).split('/').slice(1).join('/'), file: x };
 export async function readFolder(fileList) {
   const files = new Map(), seen = new Set();
   let total = 0;
-  const arr = [...fileList];
+  const arr = [...fileList].map(toEntry);
   if (arr.length > L.count) throw new Error('Too many files in folder');
-  for (const f of arr) {
-    const rel = (f.webkitRelativePath || f.name).split('/').slice(1).join('/');
+  for (const { path: rel, file: f } of arr) {
     if (!rel || /(^|\/)(\.DS_Store|Thumbs\.db)$/.test(rel)) continue;
     const p = safePath(rel);
     if (!p) throw new Error('Unsafe file path in folder: ' + rel);
@@ -330,14 +330,27 @@ async function apply(plan, blobs, source, extra = []) {
 
 // ---------- local store (OPFS) ----------
 const dirOf = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('coffeo', { create: true });
-async function store(plan, files) {
-  const dir = await dirOf(), name = 's' + Date.now(), d = await dir.getDirectoryHandle(name, { create: true });
+export async function storeFiles(plan, files) {
+  const dir = await dirOf(), name = 's' + Date.now() + Math.random().toString(36).slice(2, 6), d = await dir.getDirectoryHandle(name, { create: true });
   const put = async (n, data) => { const w = await (await d.getFileHandle(n, { create: true })).createWritable(); await w.write(data); await w.close(); };
   await put('plan.json', JSON.stringify(plan));
   for (const p of plan.files) await put(encodeURIComponent(p), files.get(p));
+  return name;
+}
+async function activate(name) {
   const old = localStorage.getItem('coffeo.active');
   localStorage.setItem('coffeo.active', name);
-  if (old) try { await dir.removeEntry(old, { recursive: true }); } catch {}
+  if (old && old !== name) try { await (await dirOf()).removeEntry(old, { recursive: true }); } catch {}
+}
+let importMode = 'none';
+function viaWorker(src) {
+  return new Promise((res, rej) => {
+    let w;
+    try { w = new Worker(new URL('coffeo-worker.js' + new URL(import.meta.url).search, import.meta.url), { type: 'module' }); } catch (e) { return rej(e); }
+    w.onmessage = e => { w.terminate(); res(e.data); };
+    w.onerror = e => { w.terminate(); rej(new Error(e.message || 'worker failed')); };
+    w.postMessage({ src });
+  });
 }
 async function load() {
   const name = localStorage.getItem('coffeo.active');
@@ -414,7 +427,7 @@ export const Coffeo = {
   get version() { return VERSION; },
   get patch() { return PATCH; },
   stats() {
-    return { patch: PATCH, version: VERSION, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0,
+    return { patch: PATCH, version: VERSION, importMode, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0,
       last: G.windows[G.windows.length - 1] || null, demotions: G.demotions, loopGapMaxMs: G.gaps.max, loopGapsOver100: G.gaps.over100, events: G.events.slice(-10) };
   },
   report() {
@@ -425,10 +438,20 @@ export const Coffeo = {
   async import(src) {
     if (cfg.policy === 'locked') throw new Error('This site uses a theme chosen by its owner');
     try {
+      let msg = null;
+      try { msg = await viaWorker(src instanceof Blob ? src : [...src].map(toEntry)); importMode = 'worker'; } catch { msg = null; }
+      if (msg) {
+        if (!msg.ok) { const r = { ok: false, errors: msg.errors, warnings: msg.warnings }; emit(r); throw Object.assign(new Error(msg.errors[0]), { report: r }); }
+        await activate(msg.name);
+        const r = await show(); r.warnings = [...(r.warnings || []), ...msg.warnings]; return r;
+      }
+      importMode = 'main';
       const files = src instanceof Blob ? await readZip(src) : await readFolder(src);
       const v = validate(files);
       if (v.errors.length) { const r = { ok: false, errors: v.errors, warnings: v.warnings }; emit(r); throw Object.assign(new Error(v.errors[0]), { report: r }); }
-      try { await store(v.plan, files); } catch (e) { throw new Error('Could not save the theme on this device: ' + e.message); }
+      let name;
+      try { name = await storeFiles(v.plan, files); } catch (e) { throw new Error('Could not save the theme on this device: ' + e.message); }
+      await activate(name);
       const r = await show(); r.warnings = [...(r.warnings || []), ...v.warnings]; return r;
     } catch (e) {
       if (!e.report) emit({ ok: false, errors: [e.message], warnings: [] });
