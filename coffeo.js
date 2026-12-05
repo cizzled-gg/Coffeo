@@ -1,7 +1,7 @@
-// Coffeo engine 1.0.0-alpha.7 (step 2e: elements added after load are themed) - patch P009
+// Coffeo engine 1.0.0-alpha.8 (step 3a: click sounds, off until the visitor turns them on) - patch P011
 // Does: read ZIP/folder, validate (spec 0.1), store locally (OPFS), apply fonts + static page layers + Tier A UI,
 // site map from script attributes, host policy (visitor | locked). Not yet: worker import, video, audio, interactions, text effects.
-const VERSION = '1.0.0-alpha.7', PATCH = 'P009';
+const VERSION = '1.0.0-alpha.8', PATCH = 'P011';
 const MAX_VIDEOS = 1; // device tier 1 limit; the Governor will raise or lower this later
 const L = { zip: 100 << 20, total: 200 << 20, entry: 50 << 20, count: 300, json: 256 << 10 };
 const KNOWN = ['page.background', 'page.foreground', 'ui.topbar', 'ui.ribbon', 'ui.bottombar', 'ui.panel', 'ui.chatbox', 'ui.card', 'ui.button', 'ui.input', 'text.heading', 'text.body', 'text.link', 'text.caption'];
@@ -108,7 +108,10 @@ const sniff = u => u.length < 12 ? null : u[0] === 0x89 && u[1] === 0x50 && u[2]
   : u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 && u[8] === 0x57 && u[9] === 0x45 ? 'image'
   : u[0] === 0x77 && u[1] === 0x4f && u[2] === 0x46 && u[3] === 0x32 ? 'woff2'
   : u[0] === 0x1a && u[1] === 0x45 && u[2] === 0xdf && u[3] === 0xa3 ? 'video'
-  : u[4] === 0x66 && u[5] === 0x74 && u[6] === 0x79 && u[7] === 0x70 ? 'video' : null;
+  : u[4] === 0x66 && u[5] === 0x74 && u[6] === 0x79 && u[7] === 0x70 ? 'video'
+  : u[0] === 0x4f && u[1] === 0x67 && u[2] === 0x67 && u[3] === 0x53 ? 'audio'
+  : u[0] === 0x49 && u[1] === 0x44 && u[2] === 0x33 || (u[0] === 0xff && (u[1] & 0xe0) === 0xe0) ? 'audio'
+  : u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 && u[8] === 0x57 && u[9] === 0x41 && u[10] === 0x56 && u[11] === 0x45 ? 'audio' : null;
 
 export function validate(files) {
   const E = [], W = [], used = new Set();
@@ -120,7 +123,7 @@ export function validate(files) {
   };
   const asset = (p, kind, where) => {
     if (!safePath(p) || !files.has(p)) { E.push(where + ': file not found: ' + p); return false; }
-    if (sniff(files.get(p)) !== kind) { E.push(where + ': ' + p + ' is not a valid ' + ({ image: 'PNG, JPEG or WebP image', woff2: 'WOFF2 font', video: 'WebM or MP4 video' }[kind])); return false; }
+    if (sniff(files.get(p)) !== kind) { E.push(where + ': ' + p + ' is not a valid ' + ({ image: 'PNG, JPEG or WebP image', woff2: 'WOFF2 font', video: 'WebM or MP4 video', audio: 'OGG, MP3 or WAV sound' }[kind])); return false; }
     used.add(p); return true;
   };
   const root = json('coffeo.json');
@@ -129,7 +132,7 @@ export function validate(files) {
   if (typeof root.id !== 'string' || !/^[a-z0-9]+(\.[a-z0-9-]+)+$/.test(root.id)) E.push('coffeo.json: id must look like com.example.my-set');
   if (typeof root.name !== 'string' || !root.name || root.name.length > 60) E.push('coffeo.json: name is required (60 characters at most)');
   if (typeof root.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(root.version)) E.push('coffeo.json: version must look like 1.0.0');
-  const plan = { root: { spec: root.spec, id: root.id, name: root.name, version: root.version }, layers: [], ui: [], fonts: { families: [], assign: {} }, files: [] };
+  const plan = { root: { spec: root.spec, id: root.id, name: root.name, version: root.version }, layers: [], ui: [], fonts: { families: [], assign: {} }, interactions: [], files: [] };
 
   const pg = json('themes/page/page.json');
   if (pg) {
@@ -192,6 +195,31 @@ export function validate(files) {
     for (const [t, id] of Object.entries(fm.assign || {})) {
       if (!isTarget(t) || !fam.has(id)) E.push('fonts: bad assignment ' + t); else plan.fonts.assign[t] = id;
     }
+  }
+  const ia = json('themes/interactions/interactions.json');
+  if (ia) {
+    const ids = new Set(), snd = new Set();
+    for (const x of Array.isArray(ia.interactions) ? ia.interactions : []) {
+      const w = 'interaction ' + x.id;
+      if (typeof x.id !== 'string' || ids.has(x.id)) { E.push('interaction ids must be unique strings'); continue; }
+      ids.add(x.id);
+      if (!x.on || x.on.event !== 'press') { E.push(w + ': only the press event is supported in this version'); continue; }
+      if (!isTarget(x.on.target)) { E.push(w + ': unknown target ' + x.on.target); continue; }
+      const acts = [];
+      for (const d of Array.isArray(x.do) ? x.do : []) {
+        if (typeof d.sound !== 'string') { E.push(w + ': only sound actions are supported in this version'); continue; }
+        const vol = d.volume ?? 0.5;
+        if (typeof vol !== 'number' || vol < 0 || vol > 1) { E.push(w + ': volume must be from 0 to 1'); continue; }
+        if (!asset(d.sound, 'audio', w)) continue;
+        if (files.get(d.sound).length > 1.5 * 1048576) { E.push(w + ': ' + d.sound + ' is over 1.5 MB (sound effects must be short clips)'); continue; }
+        snd.add(d.sound); acts.push({ sound: d.sound, volume: vol });
+      }
+      if (!acts.length) { E.push(w + ': needs at least one sound action'); continue; }
+      const max = x.maxConcurrent ?? 3, cd = x.cooldownMs ?? 50;
+      if (!Number.isInteger(max) || max < 1 || max > 4 || !Number.isInteger(cd) || cd < 0 || cd > 5000) { E.push(w + ': maxConcurrent must be 1 to 4 and cooldownMs 0 to 5000'); continue; }
+      plan.interactions.push({ id: x.id, event: 'press', target: x.on.target, actions: acts, max, cooldown: cd });
+    }
+    if (snd.size > 12) E.push('A set may use at most 12 different sounds');
   }
   const stray = [...files.keys()].filter(p => !used.has(p) && !/\.json$/.test(p));
   if (stray.length) W.push(stray.length + ' file(s) are not referenced and were ignored');
@@ -336,6 +364,47 @@ async function apply(plan, blobs, source, extra = []) {
     io.observe(host); document.addEventListener('visibilitychange', sync);
     dispose.push(() => { io.disconnect(); document.removeEventListener('visibilitychange', sync); v.pause(); v.removeAttribute('src'); v.load(); v.remove(); });
   }
+  // click sounds: one delegated listener; the site decides when sound is allowed (Coffeo.sound.enable)
+  const sounds = new Map(), ias = plan.interactions || [];
+  const loadSounds = async () => {
+    if (!A.ctx) return;
+    for (const p of new Set(ias.flatMap(i => i.actions.map(a => a.sound)))) {
+      if (sounds.has(p)) continue;
+      try { sounds.set(p, await A.ctx.decodeAudioData(await blobs.get(p).arrayBuffer())); } catch {}
+    }
+  };
+  if (ias.length) {
+    const act = new Map(), last = new Map();
+    let voices = 0;
+    const onClick = async e => {
+      if (!A.on || document.hidden || G.state === 'still') return;
+      const t = performance.now(), seen = new Set(), hits = [];
+      for (let el = e.target; el && el.nodeType === 1; el = el.parentElement) {
+        const toks = (el.getAttribute('data-coffeo') || '').split(/\s+/);
+        for (const i of ias) if (toks.includes(i.target) && !seen.has(i.id)) { seen.add(i.id); hits.push(i); }
+      }
+      if (!hits.length) return;
+      if (!A.ctx) await audioInit();
+      if (!A.ctx) return;
+      if (A.ctx.state === 'suspended') await A.ctx.resume().catch(() => {});
+      await loadSounds();
+      for (const i of hits) {
+        if (t - (last.get(i.id) ?? -1e9) < i.cooldown || (act.get(i.id) || 0) >= i.max || voices >= 8) { A.skipped++; continue; }
+        last.set(i.id, t);
+        for (const a of i.actions) {
+          const buf = sounds.get(a.sound);
+          if (!buf || A.ctx.state !== 'running') { A.skipped++; continue; }
+          const src = A.ctx.createBufferSource(), g = A.ctx.createGain();
+          src.buffer = buf; g.gain.value = Math.min(a.volume, 0.8); src.connect(g).connect(A.ctx.destination);
+          act.set(i.id, (act.get(i.id) || 0) + 1); voices++; A.played++;
+          src.onended = () => { act.set(i.id, act.get(i.id) - 1); voices--; src.disconnect(); g.disconnect(); };
+          src.start();
+        }
+      }
+    };
+    document.addEventListener('click', onClick, { passive: true });
+    dispose.push(() => { document.removeEventListener('click', onClick); sounds.clear(); });
+  }
   // elements added later (chat messages, cards): only inside declared scopes, batched into one animation frame
   let scopes = [];
   try { scopes = [...new Set([...(cfg.scope ? document.querySelectorAll(cfg.scope) : []), ...document.querySelectorAll('[data-coffeo-scope]')])]; } catch {}
@@ -358,7 +427,7 @@ async function apply(plan, blobs, source, extra = []) {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(css.join('\n'));
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  live = { sheet, urls: [...urls.values()], fonts, marks, dispose, vctl, name: plan.root.name, source };
+  live = { sheet, urls: [...urls.values()], fonts, marks, dispose, vctl, sounds, loadSounds, name: plan.root.name, source };
   const used = usedTargets(plan);
   const r = { ok: true, source, name: plan.root.name, version: plan.root.version, matched: used.filter(t => matched.has(t)), missing: used.filter(t => !matched.has(t)), warnings };
   emit(r); return r;
@@ -397,6 +466,13 @@ async function load() {
     for (const p of plan.files) blobs.set(p, await (await d.getFileHandle(encodeURIComponent(p))).getFile());
     return { plan, blobs };
   } catch { return null; }
+}
+
+// ---------- sound: off until the visitor (through the site) turns it on ----------
+const A = { ctx: null, played: 0, skipped: 0, get on() { try { return localStorage.getItem('coffeo.sound') === '1'; } catch { return false; } } };
+async function audioInit() {
+  if (!A.ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; A.ctx = new C(); }
+  if (A.ctx.state === 'suspended') await A.ctx.resume().catch(() => {});
 }
 
 // ---------- Governor v0: watches frame times while a video plays; if the page gets slow it freezes the video on a still frame ----------
@@ -462,8 +538,13 @@ async function show() {
 export const Coffeo = {
   get version() { return VERSION; },
   get patch() { return PATCH; },
+  sound: {
+    get enabled() { return A.on; },
+    async enable() { try { localStorage.setItem('coffeo.sound', '1'); } catch {} await audioInit(); await live?.loadSounds?.(); return A.ctx ? A.ctx.state : 'unsupported'; },
+    disable() { try { localStorage.setItem('coffeo.sound', '0'); } catch {} },
+  },
   stats() {
-    return { patch: PATCH, version: VERSION, importMode, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0, marked: live ? live.marks.size : 0,
+    return { patch: PATCH, version: VERSION, importMode, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0, marked: live ? live.marks.size : 0, sound: { enabled: A.on, context: A.ctx ? A.ctx.state : 'none', decoded: live ? live.sounds.size : 0, played: A.played, skipped: A.skipped },
       last: G.windows[G.windows.length - 1] || null, demotions: G.demotions, loopGapMaxMs: G.gaps.max, loopGapsOver100: G.gaps.over100, events: G.events.slice(-10) };
   },
   report() {
