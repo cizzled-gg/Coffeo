@@ -1,7 +1,7 @@
-// Coffeo engine 1.0.0-alpha.6 (step 2d: site readability limit for layers) - patch P008
+// Coffeo engine 1.0.0-alpha.7 (step 2e: elements added after load are themed) - patch P009
 // Does: read ZIP/folder, validate (spec 0.1), store locally (OPFS), apply fonts + static page layers + Tier A UI,
 // site map from script attributes, host policy (visitor | locked). Not yet: worker import, video, audio, interactions, text effects.
-const VERSION = '1.0.0-alpha.6', PATCH = 'P008';
+const VERSION = '1.0.0-alpha.7', PATCH = 'P009';
 const MAX_VIDEOS = 1; // device tier 1 limit; the Governor will raise or lower this later
 const L = { zip: 100 << 20, total: 200 << 20, entry: 50 << 20, count: 300, json: 256 << 10 };
 const KNOWN = ['page.background', 'page.foreground', 'ui.topbar', 'ui.ribbon', 'ui.bottombar', 'ui.panel', 'ui.chatbox', 'ui.card', 'ui.button', 'ui.input', 'text.heading', 'text.body', 'text.link', 'text.caption'];
@@ -218,7 +218,7 @@ export function parseMap(s) {
 }
 
 // ---------- browser part ----------
-let live = null, cfg = { policy: 'visitor', url: null, targets: '' }, hostSet = null;
+let live = null, cfg = { policy: 'visitor', url: null, targets: '', scope: '' }, hostSet = null;
 const emit = d => dispatchEvent(new CustomEvent('coffeo-report', { detail: d }));
 const usedTargets = p => [...new Set([...p.layers.map(l => l.target), ...p.ui.map(u => u.target), ...Object.keys(p.fonts.assign)])];
 
@@ -236,9 +236,18 @@ function mark(map) {
     if (!toks.includes(id)) el.setAttribute('data-coffeo', [...toks, id].join(' '));
     matched.add(id);
   };
-  for (const { id, sel, adj } of map) { if (adj && adj['layer-opacity']) limit(id, adj['layer-opacity'][1]); let l; try { l = document.querySelectorAll(sel); } catch { continue; } l.forEach(el => add(el, id)); }
-  document.querySelectorAll('[data-coffeo]').forEach(el => (el.getAttribute('data-coffeo') || '').split(/\s+/).filter(isTarget).forEach(t => add(el, t)));
-  return { marks, matched, limits };
+  for (const { id, adj } of map) if (adj && adj['layer-opacity']) limit(id, adj['layer-opacity'][1]);
+  const tag = el => (el.getAttribute('data-coffeo') || '').split(/\s+/).filter(isTarget).forEach(t => add(el, t));
+  const scan = root => {
+    const self = root === document ? null : root;
+    for (const { id, sel } of map) {
+      try { if (self && self.matches(sel)) add(self, id); root.querySelectorAll(sel).forEach(el => add(el, id)); } catch {}
+    }
+    if (self && self.hasAttribute('data-coffeo')) tag(self);
+    root.querySelectorAll('[data-coffeo]').forEach(tag);
+  };
+  scan(document);
+  return { marks, matched, limits, scan };
 }
 
 export function remove() {
@@ -259,7 +268,7 @@ async function apply(plan, blobs, source, extra = []) {
   remove();
   const urls = new Map(), fonts = [], warnings = [...extra];
   const url = p => { if (!urls.has(p)) urls.set(p, URL.createObjectURL(blobs.get(p))); return urls.get(p); };
-  const map = parseMap(cfg.targets), { marks, matched, limits } = mark(map);
+  const map = parseMap(cfg.targets), { marks, matched, limits, scan } = mark(map);
   const eff = l => { const c = limits.get(l.target); if (c == null || l.opacity <= c) return l.opacity; warnings.push('Layer ' + l.id + ' on ' + l.target + ' was limited from ' + l.opacity + ' to ' + c + ' by the site'); return c; };
   for (const m of map) for (const k of Object.keys(m.adj || {})) if (k !== 'layer-opacity') warnings.push('Site setting ' + k + ' for ' + m.id + ' is not applied yet in this version');
   const css = ['[data-coffeo-on]{isolation:isolate}', '[data-coffeo-pos]{position:relative}'];
@@ -326,6 +335,25 @@ async function apply(plan, blobs, source, extra = []) {
     const io = new IntersectionObserver(es => { seen = es[es.length - 1].isIntersecting; sync(); });
     io.observe(host); document.addEventListener('visibilitychange', sync);
     dispose.push(() => { io.disconnect(); document.removeEventListener('visibilitychange', sync); v.pause(); v.removeAttribute('src'); v.load(); v.remove(); });
+  }
+  // elements added later (chat messages, cards): only inside declared scopes, batched into one animation frame
+  let scopes = [];
+  try { scopes = [...new Set([...(cfg.scope ? document.querySelectorAll(cfg.scope) : []), ...document.querySelectorAll('[data-coffeo-scope]')])]; } catch {}
+  if (scopes.length) {
+    const pend = new Set();
+    let queued = false, gone = false;
+    const flush = () => {
+      queued = false;
+      for (const n of pend) if (n.isConnected) scan(n);
+      pend.clear();
+      if (gone) { gone = false; for (const el of [...marks.keys()]) if (!el.isConnected) marks.delete(el); }
+    };
+    const mo = new MutationObserver(ms => {
+      for (const m of ms) { m.addedNodes.forEach(n => n.nodeType === 1 && pend.add(n)); if (m.removedNodes.length) gone = true; }
+      if (!queued) { queued = true; requestAnimationFrame(flush); }
+    });
+    scopes.forEach(r => mo.observe(r, { childList: true, subtree: true }));
+    dispose.push(() => mo.disconnect());
   }
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(css.join('\n'));
@@ -435,7 +463,7 @@ export const Coffeo = {
   get version() { return VERSION; },
   get patch() { return PATCH; },
   stats() {
-    return { patch: PATCH, version: VERSION, importMode, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0,
+    return { patch: PATCH, version: VERSION, importMode, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0, marked: live ? live.marks.size : 0,
       last: G.windows[G.windows.length - 1] || null, demotions: G.demotions, loopGapMaxMs: G.gaps.max, loopGapsOver100: G.gaps.over100, events: G.events.slice(-10) };
   },
   report() {
@@ -476,7 +504,7 @@ export const Coffeo = {
 };
 if (typeof document !== 'undefined') {
   const tag = [...document.scripts].find(s => s.src === import.meta.url) || document.querySelector('script[data-policy],script[data-targets],script[data-style-set]');
-  if (tag) cfg = { policy: tag.dataset.policy === 'locked' ? 'locked' : 'visitor', url: tag.dataset.styleSet || null, targets: tag.dataset.targets || '' };
+  if (tag) cfg = { policy: tag.dataset.policy === 'locked' ? 'locked' : 'visitor', url: tag.dataset.styleSet || null, targets: tag.dataset.targets || '', scope: tag.dataset.scope || '' };
   window.Coffeo = Coffeo;
   const dbg = new URLSearchParams(location.search).get('coffeo-debug');
   if (dbg !== null) {
