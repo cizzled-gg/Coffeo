@@ -1,11 +1,12 @@
-// Coffeo engine 1.0.0-alpha.8 (step 3a: click sounds, off until the visitor turns them on) - patch P011
+// Coffeo engine 1.0.0-alpha.9 (step 3b: text effects - patterned and moving text backgrounds, text colour, highlight) - patch P012
 // Does: read ZIP/folder, validate (spec 0.1), store locally (OPFS), apply fonts + static page layers + Tier A UI,
 // site map from script attributes, host policy (visitor | locked). Not yet: worker import, video, audio, interactions, text effects.
-const VERSION = '1.0.0-alpha.8', PATCH = 'P011';
+const VERSION = '1.0.0-alpha.9', PATCH = 'P012';
 const MAX_VIDEOS = 1; // device tier 1 limit; the Governor will raise or lower this later
 const L = { zip: 100 << 20, total: 200 << 20, entry: 50 << 20, count: 300, json: 256 << 10 };
 const KNOWN = ['page.background', 'page.foreground', 'ui.topbar', 'ui.ribbon', 'ui.bottombar', 'ui.panel', 'ui.chatbox', 'ui.card', 'ui.button', 'ui.input', 'text.heading', 'text.body', 'text.link', 'text.caption'];
 export const isTarget = t => typeof t === 'string' && (/^x\.[a-z0-9-]+\.[a-z0-9-]+$/.test(t) || KNOWN.includes(t.split(':')[0]) && /^[a-z.-]+(:[a-z0-9-]+)?$/.test(t));
+const rgba = (h, a) => `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})`;
 const FALLBACK = ['system-ui', 'sans-serif', 'serif', 'monospace', 'ui-monospace', 'cursive'];
 
 // ---------- paths, checksums ----------
@@ -132,11 +133,12 @@ export function validate(files) {
   if (typeof root.id !== 'string' || !/^[a-z0-9]+(\.[a-z0-9-]+)+$/.test(root.id)) E.push('coffeo.json: id must look like com.example.my-set');
   if (typeof root.name !== 'string' || !root.name || root.name.length > 60) E.push('coffeo.json: name is required (60 characters at most)');
   if (typeof root.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(root.version)) E.push('coffeo.json: version must look like 1.0.0');
-  const plan = { root: { spec: root.spec, id: root.id, name: root.name, version: root.version }, layers: [], ui: [], fonts: { families: [], assign: {} }, interactions: [], files: [] };
+  const plan = { root: { spec: root.spec, id: root.id, name: root.name, version: root.version }, layers: [], ui: [], fonts: { families: [], assign: {} }, interactions: [], textRules: [], files: [] };
 
+  const slots = new Set();
   const pg = json('themes/page/page.json');
   if (pg) {
-    const ids = new Set(), slots = new Set();
+    const ids = new Set();
     for (const l of Array.isArray(pg.layers) ? pg.layers : []) {
       const w = 'page layer ' + l.id;
       if (typeof l.id !== 'string' || ids.has(l.id)) { E.push('page layer ids must be unique strings'); continue; }
@@ -194,6 +196,39 @@ export function validate(files) {
     }
     for (const [t, id] of Object.entries(fm.assign || {})) {
       if (!isTarget(t) || !fam.has(id)) E.push('fonts: bad assignment ' + t); else plan.fonts.assign[t] = id;
+    }
+  }
+  const tt = json('themes/text-theme/text-theme.json');
+  if (tt) {
+    const ids = new Set(), isHex = c => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c), isOp = o => typeof o === 'number' && o >= 0 && o <= 1;
+    for (const r of Array.isArray(tt.rules) ? tt.rules : []) {
+      const w = 'text rule ' + r.id;
+      if (typeof r.id !== 'string' || ids.has(r.id)) { E.push('text rule ids must be unique strings'); continue; }
+      ids.add(r.id);
+      if (!isTarget(r.target)) { E.push(w + ': unknown target ' + r.target); continue; }
+      const out = { id: r.id, target: r.target, bg: null, fg: null, hl: null, motion: null };
+      if (r.background) {
+        const p = r.background.pattern || {}, t = p.tile, op = r.background.opacity ?? 1;
+        if (!Array.isArray(t) || t.length !== 2 || !t.every(n => Number.isInteger(n) && n >= 4 && n <= 512)) E.push(w + ': pattern tile must be [width, height], 4 to 512');
+        else if (!isOp(op)) E.push(w + ': background opacity must be from 0 to 1');
+        else if (slots.has(r.target + 'behind')) E.push(w + ': ' + r.target + ' already has a layer behind it');
+        else if (asset(p.src, 'image', w)) { slots.add(r.target + 'behind'); out.bg = { src: p.src, w: t[0], h: t[1], opacity: op }; }
+      }
+      if (r.foreground) {
+        const f = r.foreground, op = f.opacity ?? 1;
+        if (!isHex(f.color) || !isOp(op)) E.push(w + ': foreground needs a colour like #ffffff and an opacity from 0 to 1'); else out.fg = { color: f.color, opacity: op };
+      }
+      if (r.highlight) {
+        const f = r.highlight, op = f.opacity ?? 0.5;
+        if (!isHex(f.color) || !isOp(op)) E.push(w + ': highlight needs a colour like #ffd54a and an opacity from 0 to 1'); else out.hl = { color: f.color, opacity: op };
+      }
+      if (r.motion) {
+        const m = r.motion;
+        if (!out.bg) E.push(w + ': motion needs a background pattern');
+        else if (!['drift', 'pulse'].includes(m.preset) || !Number.isInteger(m.durationMs) || m.durationMs < 1000 || m.durationMs > 60000) E.push(w + ': motion preset must be drift or pulse, durationMs 1000 to 60000');
+        else out.motion = { preset: m.preset, ms: m.durationMs };
+      }
+      if (out.bg || out.fg || out.hl) plan.textRules.push(out);
     }
   }
   const ia = json('themes/interactions/interactions.json');
@@ -289,6 +324,7 @@ export function remove() {
     el.removeAttribute('data-coffeo-on'); el.removeAttribute('data-coffeo-pos');
   });
   live = null;
+  document.documentElement.removeAttribute('data-coffeo-calm');
   govSync();
 }
 
@@ -306,6 +342,24 @@ async function apply(plan, blobs, source, extra = []) {
     const pos = l.fit === 'tile' ? '0 0/auto repeat' : `center/${l.fit === 'stretch' ? '100% 100%' : l.fit} no-repeat`;
     css.push(`${sel(l.target)}${l.slot === 'behind' ? '::before' : '::after'}{content:"";position:absolute;inset:0;pointer-events:none;z-index:${l.slot === 'behind' ? -1 : l.z};opacity:${eff(l)};background:url("${url(l.src)}") ${pos}}`);
   }
+  let motion = 0;
+  (plan.textRules || []).forEach((r, k) => {
+    const sl = `[data-coffeo~="${r.target}"][data-coffeo-on]`;
+    if (r.bg) {
+      const op = eff({ id: r.id, target: r.target, opacity: r.bg.opacity }), n = document.querySelectorAll(sel(r.target)).length;
+      let m = r.motion;
+      if (m && n > 8) { warnings.push('Text rule ' + r.id + ' has ' + n + ' elements, so its motion was switched off (limit 8)'); m = null; }
+      const drift = m && m.preset === 'drift';
+      css.push(`${sl}::before{content:"";position:absolute;top:0;bottom:0;right:0;left:0;pointer-events:none;z-index:-1;opacity:${op};background:url("${url(r.bg.src)}") 0 0/${r.bg.w}px ${r.bg.h}px repeat}`);
+      if (m) {
+        motion += n;
+        const kf = drift ? `@keyframes coffeo-d${k}{from{transform:translateX(0)}to{transform:translateX(${r.bg.w}px)}}` : `@keyframes coffeo-p${k}{0%,100%{opacity:${op}}50%{opacity:${+(op * 0.35).toFixed(3)}}}`;
+        css.push(`@media (prefers-reduced-motion:no-preference){${kf}${drift ? `${sl}{overflow:clip}${sl}::before{left:${-r.bg.w}px}` : ''}${sl}::before{animation:coffeo-${drift ? 'd' : 'p'}${k} ${m.ms}ms ${drift ? 'linear' : 'ease-in-out'} infinite}html[data-coffeo-calm] ${sl}::before{animation-play-state:paused}}`);
+      }
+    }
+    if (r.fg) css.push(`${sl}{color:${rgba(r.fg.color, r.fg.opacity)}}`);
+    if (r.hl) { css.push(`${sl} ::selection{background:${rgba(r.hl.color, r.hl.opacity)}}`); css.push(`${sl}::selection{background:${rgba(r.hl.color, r.hl.opacity)}}`); }
+  });
   for (const u of plan.ui) {
     const d = [u.set.opacity != null && `opacity:${u.set.opacity}`, u.set.borderRadius && `border-radius:${u.set.borderRadius}`].filter(Boolean).join(';');
     if (d) css.push(`${sel(u.target)}[data-coffeo-on]{${d}}`);
@@ -427,7 +481,8 @@ async function apply(plan, blobs, source, extra = []) {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(css.join('\n'));
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  live = { sheet, urls: [...urls.values()], fonts, marks, dispose, vctl, sounds, loadSounds, name: plan.root.name, source };
+  live = { sheet, urls: [...urls.values()], fonts, marks, dispose, vctl, sounds, loadSounds, motion, name: plan.root.name, source };
+  govSync();
   const used = usedTargets(plan);
   const r = { ok: true, source, name: plan.root.name, version: plan.root.version, matched: used.filter(t => matched.has(t)), missing: used.filter(t => !matched.has(t)), warnings };
   emit(r); return r;
@@ -484,7 +539,7 @@ function frame(t) {
   G.last = t; G.raf = requestAnimationFrame(frame);
 }
 function govSync() {
-  const run = !!live && live.vctl.some(c => !c.paused && !c.v.paused);
+  const run = !!live && (live.vctl.some(c => !c.paused && !c.v.paused) || (live.motion > 0 && G.state !== 'still'));
   if (run && !G.on) { G.on = true; G.last = 0; G.raf = requestAnimationFrame(frame); G.iv = setInterval(judge, 2000); }
   else if (!run && G.on) { G.on = false; cancelAnimationFrame(G.raf); clearInterval(G.iv); }
   if (!live) { clearTimeout(G.retry); G.state = 'full'; G.bad = 0; }
@@ -502,15 +557,19 @@ function judge() {
 function demote(w) {
   if (G.resumedAt && performance.now() - G.resumedAt < 15000) G.wait = Math.min(G.wait * 2, 300000);
   G.state = 'still'; G.demotions++; G.bad = 0;
-  G.events.push({ t: now0(), what: 'video frozen on a still frame', fps: w.fps, slow: w.slow, retryInSec: G.wait / 1000 });
+  G.events.push({ t: now0(), what: 'effects paused (video frozen, text motion stopped)', fps: w.fps, slow: w.slow, retryInSec: G.wait / 1000 });
+  document.documentElement.setAttribute('data-coffeo-calm', '');
   live.vctl.forEach(c => c.set(true));
+  govSync();
   clearTimeout(G.retry); G.retry = setTimeout(retry, G.wait);
 }
 function retry() {
   if (!live) return;
   G.state = 'full'; G.resumedAt = performance.now(); G.bad = 0; G.n = 0;
-  G.events.push({ t: now0(), what: 'video resumed' });
+  G.events.push({ t: now0(), what: 'effects resumed' });
+  document.documentElement.removeAttribute('data-coffeo-calm');
   live.vctl.forEach(c => c.set(false));
+  govSync();
 }
 
 // ---------- public API ----------
@@ -544,7 +603,7 @@ export const Coffeo = {
     disable() { try { localStorage.setItem('coffeo.sound', '0'); } catch {} },
   },
   stats() {
-    return { patch: PATCH, version: VERSION, importMode, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0, marked: live ? live.marks.size : 0, sound: { enabled: A.on, context: A.ctx ? A.ctx.state : 'none', decoded: live ? live.sounds.size : 0, played: A.played, skipped: A.skipped },
+    return { patch: PATCH, version: VERSION, importMode, state: G.state, videosPlaying: live ? live.vctl.filter(c => !c.paused && !c.v.paused).length : 0, videosTotal: live ? live.vctl.length : 0, marked: live ? live.marks.size : 0, textMotionElements: live ? live.motion : 0, sound: { enabled: A.on, context: A.ctx ? A.ctx.state : 'none', decoded: live ? live.sounds.size : 0, played: A.played, skipped: A.skipped },
       last: G.windows[G.windows.length - 1] || null, demotions: G.demotions, loopGapMaxMs: G.gaps.max, loopGapsOver100: G.gaps.over100, events: G.events.slice(-10) };
   },
   report() {
